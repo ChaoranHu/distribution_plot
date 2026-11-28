@@ -43,6 +43,23 @@ theme_explorer <- function(base_size = 15) {
     )
 }
 
+# Use all visible support integers up to the plot budget. On wider ranges,
+# keep both ends and the mode, and spend part of the budget near the mass.
+discrete_plot_grid <- function(spec, par, xlim) {
+  bounds <- if (is.null(spec$bounds)) spec$range(par) else spec$bounds(par)
+  lo <- max(ceiling(xlim[1]), bounds[1])
+  hi <- min(floor(xlim[2]), bounds[2])
+  if (lo > hi) return(list(x = numeric(), reduced = FALSE))
+
+  budget <- 3001L
+  if (hi - lo < budget) return(list(x = seq.int(lo, hi), reduced = FALSE))
+
+  evenly_spaced <- round(seq(lo, hi, length.out = 1500))
+  quantiles <- spec$q(seq(0.0005, 0.9995, length.out = 1500), par)
+  x <- c(evenly_spaced, quantiles, spec$mode(par))
+  list(x = sort(unique(x[is.finite(x) & x >= lo & x <= hi])), reduced = TRUE)
+}
+
 # Evaluate one function of one curve over the x limits.
 curve_values <- function(cv, fun, xlim, n_grid = 801) {
   spec <- distributions[[cv$dist]]
@@ -53,29 +70,35 @@ curve_values <- function(cv, fun, xlim, n_grid = 801) {
     return(data.frame(x = u, y = spec$q(u, cv$par)))
   }
 
-  x <- if (disc) {
-    lo <- ceiling(xlim[1]); hi <- floor(xlim[2])
-    if (hi < lo) return(data.frame(x = numeric(0), y = numeric(0)))
-    if (hi - lo > 3000) hi <- lo + 3000
-    lo:hi
+  reduced <- FALSE
+  if (disc) {
+    grid <- discrete_plot_grid(spec, cv$par, xlim)
+    reduced <- grid$reduced
+    x <- grid$x
+    # The CDF and survival function also have values between support points.
+    if (fun %in% c("cdf", "surv")) x <- sort(unique(c(x, xlim)))
   } else {
-    seq(xlim[1], xlim[2], length.out = n_grid)
+    x <- seq(xlim[1], xlim[2], length.out = n_grid)
   }
 
+  eval_x <- if (disc) floor(x) else x
   y <- switch(fun,
     pdf = spec$d(x, cv$par),
-    cdf = spec$p(x, cv$par),
-    surv = 1 - spec$p(x, cv$par),
+    cdf = spec$p(eval_x, cv$par),
+    surv = spec$p(eval_x, cv$par, lower.tail = FALSE),
     hazard = {
       # Continuous: f(x) / (1 - F(x)). Discrete: P(X = x) / P(X >= x).
-      tail <- if (disc) 1 - spec$p(x - 1, cv$par) else 1 - spec$p(x, cv$par)
-      h <- spec$d(x, cv$par) / tail
-      h[tail < 1e-9] <- NA
+      tail_x <- if (disc) x - 1 else x
+      log_tail <- spec$p(tail_x, cv$par, lower.tail = FALSE, log.p = TRUE)
+      h <- exp(spec$d(x, cv$par, log = TRUE) - log_tail)
+      h[log_tail == -Inf] <- NA
       h
     }
   )
   y[!is.finite(y)] <- NA
-  data.frame(x = x, y = y)
+  result <- data.frame(x = x, y = y)
+  attr(result, "reduced") <- reduced
+  result
 }
 
 # Robust upper y limit for densities that diverge at the edge of the support,
@@ -106,15 +129,18 @@ make_uni_plot <- function(curves, fun, xlim, ylim = NULL, shade = NULL, sample =
   disc_i <- 0
   cont_df <- list(); lolli_df <- list(); step_df <- list()
   auto_ymax <- 0
+  reduced <- FALSE
 
   for (cv in curves) {
     v <- curve_values(cv, fun, xlim)
     if (!nrow(v)) next
+    curve_reduced <- isTRUE(attr(v, "reduced"))
+    reduced <- reduced || curve_reduced
     v$curve <- cv$label
     disc <- distributions[[cv$dist]]$type == "discrete"
-    if (!disc) {
+    if (!disc || (curve_reduced && fun %in% c("cdf", "surv"))) {
       cont_df[[length(cont_df) + 1]] <- v
-      auto_ymax <- max(auto_ymax, if (fun %in% c("pdf", "hazard")) robust_ymax(v$y) else max(v$y, na.rm = TRUE))
+      auto_ymax <- max(auto_ymax, if (fun %in% c("pdf", "hazard")) robust_ymax(v$y) else max(0, v$y, na.rm = TRUE))
     } else {
       disc_i <- disc_i + 1
       if (fun %in% c("pdf", "hazard")) {
@@ -124,7 +150,7 @@ make_uni_plot <- function(curves, fun, xlim, ylim = NULL, shade = NULL, sample =
       } else {
         step_df[[length(step_df) + 1]] <- v
       }
-      auto_ymax <- max(auto_ymax, max(v$y, na.rm = TRUE))
+      auto_ymax <- max(auto_ymax, max(0, v$y, na.rm = TRUE))
     }
   }
   bind <- function(l) if (length(l)) do.call(rbind, l) else NULL
@@ -152,19 +178,23 @@ make_uni_plot <- function(curves, fun, xlim, ylim = NULL, shade = NULL, sample =
   }
 
   # Probability shading for the live curve
-  if (!is.null(shade) && length(Filter(function(cv) cv$live, curves))) {
-    lv <- Filter(function(cv) cv$live, curves)[[1]]
+  if (!is.null(shade) && length(live)) {
+    lv <- live[[1]]
     spec <- distributions[[lv$dist]]
     a <- max(shade[1], xlim[1]); b <- min(shade[2], xlim[2])
-    if (fun == "pdf" && a < b) {
+    if (fun == "pdf" && a <= b) {
       if (spec$type == "continuous") {
-        xs <- seq(a, b, length.out = 400)
-        ys <- spec$d(xs, lv$par); ys[!is.finite(ys)] <- NA
-        g <- g + geom_area(data = data.frame(x = xs, y = ys), aes(x, y),
-                           fill = lv$colour, alpha = 0.25)
+        if (a < b) {
+          xs <- seq(a, b, length.out = 400)
+          ys <- spec$d(xs, lv$par); ys[!is.finite(ys)] <- NA
+          g <- g + geom_area(data = data.frame(x = xs, y = ys), aes(x, y),
+                             fill = lv$colour, alpha = 0.25)
+        }
       } else {
-        xs <- ceiling(a):floor(b)
-        if (length(xs) && xs[1] <= xs[length(xs)]) {
+        grid <- discrete_plot_grid(spec, lv$par, c(a, b))
+        xs <- grid$x
+        reduced <- reduced || grid$reduced
+        if (length(xs)) {
           g <- g + geom_col(data = data.frame(x = xs, y = spec$d(xs, lv$par)), aes(x, y),
                             fill = lv$colour, alpha = 0.25, width = 0.8)
         }
@@ -227,6 +257,9 @@ make_uni_plot <- function(curves, fun, xlim, ylim = NULL, shade = NULL, sample =
     scale_linewidth_manual(values = widths, breaks = labels, guide = "none") +
     labs(x = if (fun == "quantile") "u" else "x", y = y_title, title = fun_labels[[fun]]) +
     theme_explorer()
+  if (reduced) {
+    g <- g + labs(caption = "Reduced resolution. Narrow the x range to see every integer.")
+  }
   attr(g, "ylim") <- ylim
   g
 }

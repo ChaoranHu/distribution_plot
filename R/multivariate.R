@@ -70,10 +70,11 @@ bivariates <- list(
                      "\\boldsymbol{\\Sigma}^{-1}(\\mathbf{x}-\\boldsymbol{\\mu})\\right)^{-\\frac{\\nu+2}{2}}, \\quad ",
                      sigma_tex),
     moments_tex = c("E[\\mathbf{X}] &= \\begin{cases} \\boldsymbol{\\mu} & \\nu > 1 \\\\ \\text{undefined} & \\nu \\le 1 \\end{cases}",
-                    "\\operatorname{Cov}(\\mathbf{X}) &= \\begin{cases} \\frac{\\nu}{\\nu-2}\\boldsymbol{\\Sigma} & \\nu > 2 \\\\ \\infty & 1 < \\nu \\le 2 \\\\ \\text{undefined} & \\nu \\le 1 \\end{cases}"),
+                    "\\operatorname{Cov}(\\mathbf{X}) &= \\begin{cases} \\frac{\\nu}{\\nu-2}\\boldsymbol{\\Sigma} & \\nu > 2 \\\\ \\text{undefined} & \\nu \\le 2 \\end{cases}"),
     notation = c("\\(\\mathbf{x} = (x_1, x_2)^\\top \\in \\mathbb{R}^2\\)",
                  "\\(\\boldsymbol{\\mu}\\): location vector",
-                 "\\(\\boldsymbol{\\Sigma}\\): scale matrix built from \\(\\sigma_1, \\sigma_2, \\rho\\); the covariance is \\(\\frac{\\nu}{\\nu-2}\\boldsymbol{\\Sigma}\\) when \\(\\nu > 2\\)",
+                 "\\(\\boldsymbol{\\Sigma}\\): scale matrix built from \\(\\sigma_1, \\sigma_2, \\rho\\)",
+                 "The marginal variances are infinite for \\(1 < \\nu \\le 2\\) and undefined for \\(\\nu \\le 1\\).",
                  "\\(\\nu > 0\\): degrees of freedom; heavier tails than the normal, which is the limit as \\(\\nu \\to \\infty\\)")
   ),
 
@@ -163,7 +164,8 @@ bv_moments <- function(dist_id, p) {
     bvn = list(mean = c(p$mu1, p$mu2), cov = bvn_sigma(p)),
     bvt = list(mean = if (p$nu > 1) c(p$mu1, p$mu2) else c(NA, NA),
                cov = if (p$nu > 2) p$nu / (p$nu - 2) * bvn_sigma(p)
-                     else matrix(if (p$nu > 1) Inf else NA, 2, 2)),
+                     else if (p$nu > 1) matrix(c(Inf, NA, NA, Inf), 2)
+                     else matrix(NA_real_, 2, 2)),
     dirichlet = {
       a <- c(p$a1, p$a2, p$a3); a0 <- sum(a)
       cv <- matrix(c(a[1] * (a0 - a[1]), -a[1] * a[2], -a[1] * a[2], a[2] * (a0 - a[2])), 2) /
