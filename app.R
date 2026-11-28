@@ -462,9 +462,8 @@ server <- function(input, output, session) {
         check.names = FALSE
       )
       if (!is.null(sh)) {
-        lower <- if (spec$type == "discrete") spec$p(ceiling(sh[1]) - 1, cv$par) else spec$p(sh[1], cv$par)
         row[[html_unicode(sprintf("P(%s \u2264 X \u2264 %s)", format(sh[1]), format(sh[2])))]] <-
-          formatC(spec$p(sh[2], cv$par) - lower, digits = 4, format = "f")
+          format_probability(interval_probability(spec, cv$par, sh[1], sh[2]))
       }
       row
     }))
@@ -577,7 +576,6 @@ server <- function(input, output, session) {
       1
     }
     for (i in seq_along(grids)) {
-      grids[[i]]$z[grids[[i]]$z > zmax] <- zmax
       grids[[i]]$colour <- cs[[i]]$colour
       grids[[i]]$label <- cs[[i]]$label
     }

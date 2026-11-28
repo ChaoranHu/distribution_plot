@@ -3,9 +3,11 @@
 # Every distribution is a list with:
 #   label, type ("continuous" or "discrete"), params (list of slider specs),
 #   d, p, q, r   functions of (x, par) where par is a named list of parameters,
+#               d also accepts log; p accepts lower.tail and log.p like stats::pnorm
 #   mean, var    functions of par (NA = undefined, Inf = infinite),
 #   check        optional function of par returning an error message or NULL,
 #   range        optional function of par giving a default x range,
+#   bounds, mode actual bounds and a modal integer for wide discrete plots
 #   heavy        TRUE for heavy tailed distributions (narrower auto range),
 #   formula      LaTeX for the pdf / pmf, support, notation (character vector).
 #   mean_tex, var_tex  LaTeX for E[X] and Var(X), with the conditions they need.
@@ -21,8 +23,10 @@ distributions <- list(
     label = "Normal", type = "continuous",
     params = list(param("mu", "Mean \u03bc", -25, 25, 0, 0.1),
                   param("sigma", "Std. deviation \u03c3", 0.1, 10, 1, 0.1)),
-    d = function(x, p) dnorm(x, p$mu, p$sigma),
-    p = function(x, p) pnorm(x, p$mu, p$sigma),
+    d = function(x, p, log = FALSE) dnorm(x, p$mu, p$sigma, log = log),
+    p = function(x, p, lower.tail = TRUE, log.p = FALSE) {
+      pnorm(x, p$mu, p$sigma, lower.tail = lower.tail, log.p = log.p)
+    },
     q = function(u, p) qnorm(u, p$mu, p$sigma),
     r = function(n, p) rnorm(n, p$mu, p$sigma),
     mean = function(p) p$mu,
@@ -38,8 +42,10 @@ distributions <- list(
   t = list(
     label = "Student t", type = "continuous", heavy = TRUE,
     params = list(param("nu", "Degrees of freedom \u03bd", 0.5, 50, 3, 0.5)),
-    d = function(x, p) dt(x, p$nu),
-    p = function(x, p) pt(x, p$nu),
+    d = function(x, p, log = FALSE) dt(x, p$nu, log = log),
+    p = function(x, p, lower.tail = TRUE, log.p = FALSE) {
+      pt(x, p$nu, lower.tail = lower.tail, log.p = log.p)
+    },
     q = function(u, p) qt(u, p$nu),
     r = function(n, p) rt(n, p$nu),
     mean = function(p) if (p$nu > 1) 0 else NA,
@@ -57,8 +63,10 @@ distributions <- list(
     label = "Cauchy", type = "continuous", heavy = TRUE,
     params = list(param("x0", "Location x\u2080", -10, 10, 0, 0.1),
                   param("gamma", "Scale \u03b3", 0.1, 10, 1, 0.1)),
-    d = function(x, p) dcauchy(x, p$x0, p$gamma),
-    p = function(x, p) pcauchy(x, p$x0, p$gamma),
+    d = function(x, p, log = FALSE) dcauchy(x, p$x0, p$gamma, log = log),
+    p = function(x, p, lower.tail = TRUE, log.p = FALSE) {
+      pcauchy(x, p$x0, p$gamma, lower.tail = lower.tail, log.p = log.p)
+    },
     q = function(u, p) qcauchy(u, p$x0, p$gamma),
     r = function(n, p) rcauchy(n, p$x0, p$gamma),
     mean = function(p) NA,
@@ -77,8 +85,10 @@ distributions <- list(
     label = "Logistic", type = "continuous",
     params = list(param("mu", "Location \u03bc", -10, 10, 0, 0.1),
                   param("s", "Scale s", 0.1, 5, 1, 0.1)),
-    d = function(x, p) dlogis(x, p$mu, p$s),
-    p = function(x, p) plogis(x, p$mu, p$s),
+    d = function(x, p, log = FALSE) dlogis(x, p$mu, p$s, log = log),
+    p = function(x, p, lower.tail = TRUE, log.p = FALSE) {
+      plogis(x, p$mu, p$s, lower.tail = lower.tail, log.p = log.p)
+    },
     q = function(u, p) qlogis(u, p$mu, p$s),
     r = function(n, p) rlogis(n, p$mu, p$s),
     mean = function(p) p$mu,
@@ -94,14 +104,21 @@ distributions <- list(
     label = "Laplace", type = "continuous",
     params = list(param("mu", "Location \u03bc", -10, 10, 0, 0.1),
                   param("b", "Scale b", 0.1, 5, 1, 0.1)),
-    d = function(x, p) exp(-abs(x - p$mu) / p$b) / (2 * p$b),
-    p = function(x, p) ifelse(x < p$mu, 0.5 * exp((x - p$mu) / p$b),
-                              1 - 0.5 * exp(-(x - p$mu) / p$b)),
-    q = function(u, p) p$mu - p$b * sign(u - 0.5) * log(1 - 2 * abs(u - 0.5)),
-    r = function(n, p) {
-      u <- runif(n)
-      p$mu - p$b * sign(u - 0.5) * log(1 - 2 * abs(u - 0.5))
+    d = function(x, p, log = FALSE) {
+      ld <- -abs(x - p$mu) / p$b - log(2 * p$b)
+      if (log) ld else exp(ld)
     },
+    p = function(x, p, lower.tail = TRUE, log.p = FALSE) {
+      z <- (x - p$mu) / p$b
+      small_tail <- -abs(z) - log(2)
+      lp <- ifelse((z < 0) == lower.tail, small_tail, log1p(-exp(small_tail)))
+      if (log.p) lp else exp(lp)
+    },
+    q = function(u, p) {
+      small_tail <- ifelse(u < 0.5, u, 1 - u)
+      p$mu - p$b * sign(u - 0.5) * log(2 * small_tail)
+    },
+    r = function(n, p) distributions$laplace$q(runif(n), p),
     mean = function(p) p$mu,
     var = function(p) 2 * p$b^2,
     formula = "f(x) = \\frac{1}{2b} \\exp\\left(-\\frac{|x-\\mu|}{b}\\right)",
@@ -115,8 +132,10 @@ distributions <- list(
     label = "Uniform", type = "continuous",
     params = list(param("a", "Lower bound a", -10, 10, 0, 0.1),
                   param("b", "Upper bound b", -10, 10, 1, 0.1)),
-    d = function(x, p) dunif(x, p$a, p$b),
-    p = function(x, p) punif(x, p$a, p$b),
+    d = function(x, p, log = FALSE) dunif(x, p$a, p$b, log = log),
+    p = function(x, p, lower.tail = TRUE, log.p = FALSE) {
+      punif(x, p$a, p$b, lower.tail = lower.tail, log.p = log.p)
+    },
     q = function(u, p) qunif(u, p$a, p$b),
     r = function(n, p) runif(n, p$a, p$b),
     mean = function(p) (p$a + p$b) / 2,
@@ -137,8 +156,10 @@ distributions <- list(
     label = "Log-normal", type = "continuous", heavy = TRUE,
     params = list(param("mu", "Log mean \u03bc", -3, 3, 0, 0.05),
                   param("sigma", "Log std. deviation \u03c3", 0.05, 2.5, 0.5, 0.05)),
-    d = function(x, p) dlnorm(x, p$mu, p$sigma),
-    p = function(x, p) plnorm(x, p$mu, p$sigma),
+    d = function(x, p, log = FALSE) dlnorm(x, p$mu, p$sigma, log = log),
+    p = function(x, p, lower.tail = TRUE, log.p = FALSE) {
+      plnorm(x, p$mu, p$sigma, lower.tail = lower.tail, log.p = log.p)
+    },
     q = function(u, p) qlnorm(u, p$mu, p$sigma),
     r = function(n, p) rlnorm(n, p$mu, p$sigma),
     mean = function(p) exp(p$mu + p$sigma^2 / 2),
@@ -154,8 +175,10 @@ distributions <- list(
   exponential = list(
     label = "Exponential", type = "continuous",
     params = list(param("lambda", "Rate \u03bb", 0.05, 10, 1, 0.05)),
-    d = function(x, p) dexp(x, p$lambda),
-    p = function(x, p) pexp(x, p$lambda),
+    d = function(x, p, log = FALSE) dexp(x, p$lambda, log = log),
+    p = function(x, p, lower.tail = TRUE, log.p = FALSE) {
+      pexp(x, p$lambda, lower.tail = lower.tail, log.p = log.p)
+    },
     q = function(u, p) qexp(u, p$lambda),
     r = function(n, p) rexp(n, p$lambda),
     mean = function(p) 1 / p$lambda,
@@ -171,8 +194,10 @@ distributions <- list(
     label = "Gamma", type = "continuous",
     params = list(param("shape", "Shape k", 0.1, 20, 2, 0.1),
                   param("scale", "Scale \u03b8", 0.1, 10, 1, 0.1)),
-    d = function(x, p) dgamma(x, shape = p$shape, scale = p$scale),
-    p = function(x, p) pgamma(x, shape = p$shape, scale = p$scale),
+    d = function(x, p, log = FALSE) dgamma(x, shape = p$shape, scale = p$scale, log = log),
+    p = function(x, p, lower.tail = TRUE, log.p = FALSE) {
+      pgamma(x, shape = p$shape, scale = p$scale, lower.tail = lower.tail, log.p = log.p)
+    },
     q = function(u, p) qgamma(u, shape = p$shape, scale = p$scale),
     r = function(n, p) rgamma(n, shape = p$shape, scale = p$scale),
     mean = function(p) p$shape * p$scale,
@@ -190,10 +215,17 @@ distributions <- list(
     params = list(param("shape", "Shape \u03b1", 0.1, 20, 3, 0.1),
                   param("scale", "Scale \u03b2", 0.1, 20, 2, 0.1)),
     # If Y ~ Gamma(shape = alpha, rate = beta) then X = 1 / Y ~ InvGamma(alpha, beta)
-    d = function(x, p) ifelse(x > 0, dgamma(1 / x, shape = p$shape, rate = p$scale) / x^2, 0),
-    p = function(x, p) ifelse(x > 0, pgamma(1 / x, shape = p$shape, rate = p$scale,
-                                            lower.tail = FALSE), 0),
-    q = function(u, p) 1 / qgamma(1 - u, shape = p$shape, rate = p$scale),
+    d = function(x, p, log = FALSE) {
+      positive_x <- ifelse(x > 0, x, Inf)
+      ld <- p$shape * log(p$scale) - lgamma(p$shape) -
+        (p$shape + 1) * log(positive_x) - p$scale / positive_x
+      if (log) ld else exp(ld)
+    },
+    p = function(x, p, lower.tail = TRUE, log.p = FALSE) {
+      pgamma(ifelse(x > 0, 1 / x, Inf), shape = p$shape, rate = p$scale,
+             lower.tail = !lower.tail, log.p = log.p)
+    },
+    q = function(u, p) 1 / qgamma(u, shape = p$shape, rate = p$scale, lower.tail = FALSE),
     r = function(n, p) 1 / rgamma(n, shape = p$shape, rate = p$scale),
     mean = function(p) if (p$shape > 1) p$scale / (p$shape - 1) else Inf,
     var = function(p) if (p$shape > 2) p$scale^2 / ((p$shape - 1)^2 * (p$shape - 2)) else Inf,
@@ -208,8 +240,10 @@ distributions <- list(
   chisq = list(
     label = "Chi-squared", type = "continuous",
     params = list(param("k", "Degrees of freedom k", 0.5, 50, 3, 0.5)),
-    d = function(x, p) dchisq(x, p$k),
-    p = function(x, p) pchisq(x, p$k),
+    d = function(x, p, log = FALSE) dchisq(x, p$k, log = log),
+    p = function(x, p, lower.tail = TRUE, log.p = FALSE) {
+      pchisq(x, p$k, lower.tail = lower.tail, log.p = log.p)
+    },
     q = function(u, p) qchisq(u, p$k),
     r = function(n, p) rchisq(n, p$k),
     mean = function(p) p$k,
@@ -226,8 +260,10 @@ distributions <- list(
     label = "F", type = "continuous", heavy = TRUE,
     params = list(param("d1", "Numerator df d\u2081", 0.5, 100, 5, 0.5),
                   param("d2", "Denominator df d\u2082", 0.5, 100, 10, 0.5)),
-    d = function(x, p) df(x, p$d1, p$d2),
-    p = function(x, p) pf(x, p$d1, p$d2),
+    d = function(x, p, log = FALSE) df(x, p$d1, p$d2, log = log),
+    p = function(x, p, lower.tail = TRUE, log.p = FALSE) {
+      pf(x, p$d1, p$d2, lower.tail = lower.tail, log.p = log.p)
+    },
     q = function(u, p) qf(u, p$d1, p$d2),
     r = function(n, p) rf(n, p$d1, p$d2),
     mean = function(p) if (p$d2 > 2) p$d2 / (p$d2 - 2) else NA,
@@ -247,8 +283,10 @@ distributions <- list(
     label = "Beta", type = "continuous",
     params = list(param("a", "Shape \u03b1", 0.1, 20, 2, 0.1),
                   param("b", "Shape \u03b2", 0.1, 20, 5, 0.1)),
-    d = function(x, p) dbeta(x, p$a, p$b),
-    p = function(x, p) pbeta(x, p$a, p$b),
+    d = function(x, p, log = FALSE) dbeta(x, p$a, p$b, log = log),
+    p = function(x, p, lower.tail = TRUE, log.p = FALSE) {
+      pbeta(x, p$a, p$b, lower.tail = lower.tail, log.p = log.p)
+    },
     q = function(u, p) qbeta(u, p$a, p$b),
     r = function(n, p) rbeta(n, p$a, p$b),
     mean = function(p) p$a / (p$a + p$b),
@@ -266,8 +304,10 @@ distributions <- list(
     label = "Weibull", type = "continuous",
     params = list(param("shape", "Shape k", 0.2, 10, 1.5, 0.1),
                   param("scale", "Scale \u03bb", 0.1, 10, 1, 0.1)),
-    d = function(x, p) dweibull(x, p$shape, p$scale),
-    p = function(x, p) pweibull(x, p$shape, p$scale),
+    d = function(x, p, log = FALSE) dweibull(x, p$shape, p$scale, log = log),
+    p = function(x, p, lower.tail = TRUE, log.p = FALSE) {
+      pweibull(x, p$shape, p$scale, lower.tail = lower.tail, log.p = log.p)
+    },
     q = function(u, p) qweibull(u, p$shape, p$scale),
     r = function(n, p) rweibull(n, p$shape, p$scale),
     mean = function(p) p$scale * gamma(1 + 1 / p$shape),
@@ -285,13 +325,20 @@ distributions <- list(
     label = "Binomial", type = "discrete",
     params = list(param("n", "Number of trials n", 1, 100, 10, 1),
                   param("prob", "Success probability p", 0, 1, 0.5, 0.01)),
-    d = function(x, p) dbinom(x, p$n, p$prob),
-    p = function(x, p) pbinom(x, p$n, p$prob),
+    d = function(x, p, log = FALSE) dbinom(x, p$n, p$prob, log = log),
+    p = function(x, p, lower.tail = TRUE, log.p = FALSE) {
+      pbinom(x, p$n, p$prob, lower.tail = lower.tail, log.p = log.p)
+    },
     q = function(u, p) qbinom(u, p$n, p$prob),
     r = function(n, p) rbinom(n, p$n, p$prob),
     mean = function(p) p$n * p$prob,
     var = function(p) p$n * p$prob * (1 - p$prob),
     range = function(p) c(0, p$n),
+    bounds = function(p) {
+      if (p$prob == 0) return(c(0, 0))
+      if (p$prob == 1) return(rep(p$n, 2))
+      c(0, p$n)
+    },
     formula = "P(X = x) = \\binom{n}{x} p^x (1-p)^{n-x}",
     support = "x \\in \\{0, 1, \\dots, n\\}",
     mean_tex = "np",
@@ -304,12 +351,16 @@ distributions <- list(
   poisson = list(
     label = "Poisson", type = "discrete",
     params = list(param("lambda", "Rate \u03bb", 0.1, 50, 4, 0.1)),
-    d = function(x, p) dpois(x, p$lambda),
-    p = function(x, p) ppois(x, p$lambda),
+    d = function(x, p, log = FALSE) dpois(x, p$lambda, log = log),
+    p = function(x, p, lower.tail = TRUE, log.p = FALSE) {
+      ppois(x, p$lambda, lower.tail = lower.tail, log.p = log.p)
+    },
     q = function(u, p) qpois(u, p$lambda),
     r = function(n, p) rpois(n, p$lambda),
     mean = function(p) p$lambda,
     var = function(p) p$lambda,
+    bounds = function(p) c(0, Inf),
+    mode = function(p) floor(p$lambda),
     formula = "P(X = x) = \\frac{\\lambda^x e^{-\\lambda}}{x!}",
     support = "x \\in \\{0, 1, 2, \\dots\\}",
     mean_tex = "\\lambda",
@@ -320,12 +371,16 @@ distributions <- list(
   geometric = list(
     label = "Geometric", type = "discrete",
     params = list(param("prob", "Success probability p", 0.01, 1, 0.3, 0.01)),
-    d = function(x, p) dgeom(x, p$prob),
-    p = function(x, p) pgeom(x, p$prob),
+    d = function(x, p, log = FALSE) dgeom(x, p$prob, log = log),
+    p = function(x, p, lower.tail = TRUE, log.p = FALSE) {
+      pgeom(x, p$prob, lower.tail = lower.tail, log.p = log.p)
+    },
     q = function(u, p) qgeom(u, p$prob),
     r = function(n, p) rgeom(n, p$prob),
     mean = function(p) (1 - p$prob) / p$prob,
     var = function(p) (1 - p$prob) / p$prob^2,
+    bounds = function(p) c(0, if (p$prob == 1) 0 else Inf),
+    mode = function(p) 0,
     formula = "P(X = x) = (1-p)^x p",
     support = "x \\in \\{0, 1, 2, \\dots\\}",
     mean_tex = "\\frac{1-p}{p}",
@@ -338,12 +393,16 @@ distributions <- list(
     label = "Negative binomial", type = "discrete",
     params = list(param("size", "Target successes r", 1, 50, 3, 1),
                   param("prob", "Success probability p", 0.01, 1, 0.5, 0.01)),
-    d = function(x, p) dnbinom(x, p$size, p$prob),
-    p = function(x, p) pnbinom(x, p$size, p$prob),
+    d = function(x, p, log = FALSE) dnbinom(x, p$size, p$prob, log = log),
+    p = function(x, p, lower.tail = TRUE, log.p = FALSE) {
+      pnbinom(x, p$size, p$prob, lower.tail = lower.tail, log.p = log.p)
+    },
     q = function(u, p) qnbinom(u, p$size, p$prob),
     r = function(n, p) rnbinom(n, p$size, p$prob),
     mean = function(p) p$size * (1 - p$prob) / p$prob,
     var = function(p) p$size * (1 - p$prob) / p$prob^2,
+    bounds = function(p) c(0, if (p$prob == 1) 0 else Inf),
+    mode = function(p) floor((p$size - 1) * (1 - p$prob) / p$prob),
     formula = "P(X = x) = \\binom{x+r-1}{x} p^r (1-p)^x",
     support = "x \\in \\{0, 1, 2, \\dots\\}",
     mean_tex = "\\frac{r(1-p)}{p}",
@@ -358,8 +417,10 @@ distributions <- list(
     params = list(param("N", "Population size N", 1, 100, 50, 1),
                   param("K", "Successes in population K", 0, 100, 20, 1),
                   param("n", "Number of draws n", 0, 100, 10, 1)),
-    d = function(x, p) dhyper(x, p$K, p$N - p$K, p$n),
-    p = function(x, p) phyper(x, p$K, p$N - p$K, p$n),
+    d = function(x, p, log = FALSE) dhyper(x, p$K, p$N - p$K, p$n, log = log),
+    p = function(x, p, lower.tail = TRUE, log.p = FALSE) {
+      phyper(x, p$K, p$N - p$K, p$n, lower.tail = lower.tail, log.p = log.p)
+    },
     q = function(u, p) qhyper(u, p$K, p$N - p$K, p$n),
     r = function(n, p) rhyper(n, p$K, p$N - p$K, p$n),
     mean = function(p) p$n * p$K / p$N,
@@ -386,8 +447,16 @@ distributions <- list(
     label = "Discrete uniform", type = "discrete",
     params = list(param("a", "Lower bound a", -20, 20, 1, 1),
                   param("b", "Upper bound b", -20, 20, 6, 1)),
-    d = function(x, p) ifelse(x >= p$a & x <= p$b & x == round(x), 1 / (p$b - p$a + 1), 0),
-    p = function(x, p) pmin(pmax((floor(x) - p$a + 1) / (p$b - p$a + 1), 0), 1),
+    d = function(x, p, log = FALSE) {
+      ld <- ifelse(x >= p$a & x <= p$b & x == floor(x), -log(p$b - p$a + 1), -Inf)
+      if (log) ld else exp(ld)
+    },
+    p = function(x, p, lower.tail = TRUE, log.p = FALSE) {
+      n <- p$b - p$a + 1
+      count <- if (lower.tail) floor(x) - p$a + 1 else p$b - floor(x)
+      count <- pmin(pmax(count, 0), n)
+      if (log.p) log(count) - log(n) else count / n
+    },
     q = function(u, p) pmax(p$a, p$a + ceiling(u * (p$b - p$a + 1)) - 1),
     r = function(n, p) p$a + sample.int(p$b - p$a + 1, n, replace = TRUE) - 1,
     mean = function(p) (p$a + p$b) / 2,
@@ -427,6 +496,32 @@ auto_range <- function(dist_id, par) {
   if (spec$type == "discrete") rng <- c(floor(rng[1]), ceiling(rng[2]))
   if (!all(is.finite(rng)) || rng[1] >= rng[2]) rng <- c(rng[1], rng[1] + 1)
   rng
+}
+
+# Subtract the two endpoints using the tail with the smaller minuend.
+interval_probability <- function(spec, par, a, b) {
+  if (spec$type == "discrete") {
+    a <- ceiling(a) - 1
+    b <- floor(b)
+  }
+  if (a >= b) return(0)
+
+  log_cdf_b <- spec$p(b, par, log.p = TRUE)
+  log_tail_a <- spec$p(a, par, lower.tail = FALSE, log.p = TRUE)
+  if (log_cdf_b <= log_tail_a) {
+    outer <- log_cdf_b
+    inner <- spec$p(a, par, log.p = TRUE)
+  } else {
+    outer <- log_tail_a
+    inner <- spec$p(b, par, lower.tail = FALSE, log.p = TRUE)
+  }
+  if (inner >= outer) return(0)
+  exp(outer) * -expm1(inner - outer)
+}
+
+format_probability <- function(p) {
+  if (p > 0 && p < 0.00005) return(formatC(p, digits = 3, format = "e"))
+  formatC(p, digits = 4, format = "f")
 }
 
 fmt_num <- function(v) {
