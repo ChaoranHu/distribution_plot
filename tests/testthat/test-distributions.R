@@ -8,7 +8,8 @@ test_that("all default univariate distributions support direct tails and all plo
     expect_equal(spec$p(x, par) + spec$p(x, par, lower.tail = FALSE), rep(1, 3), info = id)
     expect_equal(exp(spec$d(x, par, log = TRUE)), spec$d(x, par), info = id)
     for (view in names(fun_labels)) {
-      expect_true(any(is.finite(curve_values(curve, view, limits)$y)), info = paste(id, view))
+      xlim <- if (view == "quantile") c(0, 1) else limits
+      expect_true(any(is.finite(curve_values(curve, view, xlim)$y)), info = paste(id, view))
     }
   }
 })
@@ -82,6 +83,39 @@ test_that("single-integer probability shading and gaps in discrete support are h
   expect_equal(points$y, rep(pbinom(5, 10, 0.5), 2))
   degenerate <- test_curve("binomial", list(n = 10, prob = 1))
   expect_equal(curve_values(degenerate, "pdf", c(-100, 100))$y, 1)
+})
+
+test_that("a fixed quantile window evaluates and displays its own probability range", {
+  curve <- test_curve("normal")
+  window <- c(0.0001, 0.0002)
+  plot <- make_uni_plot(list(curve), "quantile", window, fixed_x = TRUE)
+  points <- plot$layers[[1]]$data
+  expect_equal(range(points$x), window)
+  expect_equal(points$y, qnorm(points$x))
+  expect_equal(plot_limits(plot)$x, window)
+  frozen_y <- plot_limits(plot)$y
+  fixed <- make_uni_plot(list(curve), "quantile", window, ylim = frozen_y, fixed_x = TRUE)
+  expect_equal(plot_limits(fixed)$y, frozen_y)
+})
+
+test_that("the auto density scale includes histogram heights and uses the full sample size", {
+  sample <- c(rep(0.3, 9), 100)
+  plot <- make_uni_plot(list(test_curve("normal")), "pdf", c(-3, 3), sample = sample)
+  bars <- plot$layers[[1]]$data
+  expect_equal(sum(bars$density * (bars$xmax - bars$xmin)), 0.9)
+  expect_gte(plot_limits(plot)$y[2], max(bars$density))
+
+  binomial <- test_curve("binomial")
+  plot <- make_uni_plot(list(binomial), "pdf", c(0, 10), sample = rep(5, 10))
+  expect_gte(plot_limits(plot)$y[2], 1)
+})
+
+test_that("identical rounded labels retain separate plot groups", {
+  one <- test_curve("normal", list(mu = 0, sigma = 1))
+  two <- test_curve("normal", list(mu = 0, sigma = 1.00001))
+  expect_identical(one$label, two$label)
+  plot <- make_uni_plot(list(one, two), "cdf", c(-4, 4))
+  expect_length(unique(plot$layers[[1]]$data$curve), 2)
 })
 
 test_that("all default bivariate grids follow the raw density and axis orientation", {

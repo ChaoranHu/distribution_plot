@@ -57,6 +57,27 @@ param_sliders <- function(registry, id_fun, tabs_id) {
   do.call(navset_hidden, c(panels, list(id = tabs_id)))
 }
 
+matching_pin <- function(pins, active) {
+  matches <- vapply(pins, function(pin) {
+    identical(pin$dist, active$dist) && identical(pin$par, active$par)
+  }, logical(1))
+  which(matches)
+}
+
+comparison_items <- function(pins, active) {
+  items <- pins
+  if (!is.null(active)) {
+    index <- matching_pin(pins, active)
+    if (length(index)) {
+      items[[index[1]]] <- active
+    } else {
+      items <- c(items, list(active))
+    }
+  }
+  for (i in seq_along(items)) items[[i]]$colour <- palette_curves[i]
+  items
+}
+
 pin_list_ui <- function(items, remove_input, empty_text) {
   if (!length(items)) return(p(class = "small text-muted fst-italic", empty_text))
   tags$div(class = "pin-list", lapply(seq_along(items), function(i) {
@@ -104,6 +125,19 @@ html_unicode <- function(x) {
 
 # ------------------------------------------------------------------------- UI
 
+axis_controls <- function(id, label, limits) {
+  tagList(
+    radioButtons(paste0(id, "_mode"), label, c(Auto = "auto", Fixed = "fixed"), inline = TRUE),
+    conditionalPanel(
+      sprintf("input.%s_mode === 'fixed'", id),
+      layout_columns(
+        numericInput(paste0(id, "_min"), "min", limits[1]),
+        numericInput(paste0(id, "_max"), "max", limits[2])
+      )
+    )
+  )
+}
+
 uni_sidebar <- sidebar(
   width = 340,
   accordion(
@@ -138,16 +172,31 @@ uni_sidebar <- sidebar(
     ),
     accordion_panel(
       "Axes", icon = icon("ruler-combined"),
-      radioButtons("x_mode", span("x axis ", info_tip("Auto fits every curve on screen. Fixed keeps the range while you move the sliders.")),
-                   c(Auto = "auto", Fixed = "fixed"), inline = TRUE),
       conditionalPanel(
-        "input.x_mode == 'fixed'",
-        layout_columns(numericInput("xmin", "min", -5), numericInput("xmax", "max", 5))
+        "input.view !== 'quantile'",
+        axis_controls("x", span("x axis ", info_tip("Auto fits every curve on screen. Fixed keeps the range while you move the sliders.")),
+                      c(-5, 5))
       ),
-      radioButtons("y_mode", "y axis", c(Auto = "auto", Fixed = "fixed"), inline = TRUE),
       conditionalPanel(
-        "input.y_mode == 'fixed'",
-        layout_columns(numericInput("ymin", "min", 0), numericInput("ymax", "max", 0.5))
+        "input.view === 'quantile'",
+        axis_controls("u", "Probability axis (u)", c(0, 1)),
+        axis_controls("y_quantile", "Quantile y axis", c(-3, 3))
+      ),
+      conditionalPanel(
+        "input.view === 'pdf' || input.view === 'both'",
+        axis_controls("y_pdf", "Density / mass y axis", c(0, 0.5))
+      ),
+      conditionalPanel(
+        "input.view === 'cdf' || input.view === 'both'",
+        axis_controls("y_cdf", "CDF y axis", c(0, 1))
+      ),
+      conditionalPanel(
+        "input.view === 'surv'",
+        axis_controls("y_surv", "Survival y axis", c(0, 1))
+      ),
+      conditionalPanel(
+        "input.view === 'hazard'",
+        axis_controls("y_hazard", "Hazard y axis", c(0, 1))
       ),
       actionButton("freeze", "Freeze current axes", icon = icon("lock"),
                    class = "btn-outline-secondary btn-sm w-100")
@@ -312,7 +361,7 @@ server <- function(input, output, session) {
     par <- lapply(spec$params, function(prm) input[[uni_input_id(input$dist, prm$id)]])
     names(par) <- vapply(spec$params, `[[`, character(1), "id")
     req(all(!vapply(par, is.null, logical(1))))
-    par
+    lapply(par, as.numeric)
   })
 
   param_error <- reactive({
@@ -334,7 +383,7 @@ server <- function(input, output, session) {
     if (!is.null(param_error())) return()
     cur <- pins()
     lv <- live_curve()
-    if (lv$label %in% vapply(cur, `[[`, character(1), "label")) {
+    if (length(matching_pin(cur, lv))) {
       showNotification("This curve is already pinned.", type = "message", duration = 3)
       return()
     }
@@ -352,25 +401,31 @@ server <- function(input, output, session) {
     if (i >= 1 && i <= length(cur)) pins(cur[-i])
   })
 
-  # Pinned curves first, then the live curve; colours follow that order.
   curves <- reactive({
-    validate(need(is.null(param_error()), param_error()))
-    cs <- pins()
-    lv <- live_curve()
-    if (!(lv$label %in% vapply(cs, `[[`, character(1), "label"))) cs <- c(cs, list(lv))
-    for (i in seq_along(cs)) cs[[i]]$colour <- palette_curves[(i - 1) %% length(palette_curves) + 1]
-    cs
+    active <- if (is.null(param_error())) live_curve() else NULL
+    comparison_items(pins(), active)
   })
 
   output$pin_list <- renderUI(pin_list_ui(pins(), "remove_pin", "No pinned curves yet."))
 
-  xlim <- reactive({
-    if (input$x_mode == "fixed") {
-      validate(need(is.numeric(input$xmin) && is.numeric(input$xmax) && input$xmin < input$xmax,
-                    "Fixed x axis: min must be smaller than max."))
-      return(c(input$xmin, input$xmax))
+  read_fixed_axis <- function(id, label) {
+    if (!identical(input[[paste0(id, "_mode")]], "fixed")) return(NULL)
+    limits <- c(input[[paste0(id, "_min")]], input[[paste0(id, "_max")]])
+    validate(need(is.numeric(limits) && length(limits) == 2 && all(is.finite(limits)) &&
+                    limits[1] < limits[2], paste(label, "limits must be finite and min must be smaller than max.")))
+    if (id == "u") {
+      validate(need(limits[1] >= 0 && limits[2] <= 1, "Probability axis limits must be between 0 and 1."))
     }
+    limits
+  }
+
+  x_axis <- reactive(if (identical(input$view, "quantile")) "u" else "x")
+  fixed_x <- reactive(read_fixed_axis(x_axis(), if (x_axis() == "u") "Probability axis" else "x axis"))
+  xlim <- reactive({
+    if (!is.null(fixed_x())) return(fixed_x())
+    if (x_axis() == "u") return(c(0, 1))
     cs <- curves()
+    validate(need(length(cs) > 0, "Choose valid parameters to plot a curve."))
     rngs <- lapply(cs, function(cv) auto_range(cv$dist, cv$par))
     rng <- range(unlist(rngs), finite = TRUE)
     any_disc <- any(vapply(cs, function(cv) distributions[[cv$dist]]$type == "discrete", logical(1)))
@@ -391,17 +446,18 @@ server <- function(input, output, session) {
     distributions[[input$dist]]$r(input$sample_n, live_par())
   })
 
-  main_fun <- reactive(if (input$view == "both") "pdf" else input$view)
+  main_fun <- reactive(if (identical(input$view, "both")) "pdf" else req(input$view))
 
-  main_plot <- reactive({
-    ylim <- NULL
-    if (input$y_mode == "fixed") {
-      validate(need(is.numeric(input$ymin) && is.numeric(input$ymax) && input$ymin < input$ymax,
-                    "Fixed y axis: min must be smaller than max."))
-      ylim <- c(input$ymin, input$ymax)
-    }
-    make_uni_plot(curves(), main_fun(), xlim(), ylim, shade(), sample_vals())
-  })
+  plot_for_view <- function(fun) {
+    cs <- curves()
+    validate(need(length(cs) > 0, "Choose valid parameters to plot a curve."))
+    ylim <- read_fixed_axis(paste0("y_", fun), "y axis")
+    sample <- if (fun == "pdf") sample_vals() else NULL
+    make_uni_plot(cs, fun, xlim(), ylim, shade(), sample, fixed_x = !is.null(fixed_x()))
+  }
+
+  main_plot <- reactive(plot_for_view(main_fun()))
+  cdf_plot <- reactive(plot_for_view("cdf"))
 
   output$plot_area <- renderUI({
     if (input$view == "both") {
@@ -414,36 +470,40 @@ server <- function(input, output, session) {
   })
 
   output$plot_main <- renderPlot(main_plot(), res = 96)
-  output$plot_cdf <- renderPlot(make_uni_plot(curves(), "cdf", xlim(), NULL, shade()), res = 96)
+  output$plot_cdf <- renderPlot(cdf_plot(), res = 96)
 
   output$plot_title <- renderUI({
-    spec <- distributions[[input$dist]]
     n <- length(curves())
+    if (!is.null(param_error())) {
+      return(span(class = "plot-title-main", if (n) "Pinned curves" else "Univariate distributions"))
+    }
+    spec <- distributions[[input$dist]]
     div(class = "plot-title",
         span(class = "plot-title-main", paste(spec$label, "distribution")),
         span(class = paste("type-pill", spec$type), spec$type),
         if (n > 1) span(class = "count-pill", icon("layer-group"), paste(n, "curves")))
   })
 
+  freeze_axis <- function(id, limits) {
+    updateNumericInput(session, paste0(id, "_min"), value = limits[1])
+    updateNumericInput(session, paste0(id, "_max"), value = limits[2])
+    updateRadioButtons(session, paste0(id, "_mode"), selected = "fixed")
+  }
+
   observeEvent(input$freeze, {
-    xl <- signif(xlim(), 4)
-    yl <- signif(attr(main_plot(), "ylim"), 4)
-    updateRadioButtons(session, "x_mode", selected = "fixed")
-    updateNumericInput(session, "xmin", value = xl[1])
-    updateNumericInput(session, "xmax", value = xl[2])
-    if (length(yl) == 2) {
-      updateRadioButtons(session, "y_mode", selected = "fixed")
-      updateNumericInput(session, "ymin", value = yl[1])
-      updateNumericInput(session, "ymax", value = yl[2])
-    }
+    limits <- plot_limits(main_plot())
+    cdf_limits <- if (input$view == "both") plot_limits(cdf_plot())
+    freeze_axis(x_axis(), limits$x)
+    freeze_axis(paste0("y_", main_fun()), limits$y)
+    if (!is.null(cdf_limits)) freeze_axis("y_cdf", cdf_limits$y)
     showNotification("Axes frozen. Switch back to Auto in the Axes panel at any time.",
                      type = "message", duration = 3)
   })
 
   output$download_plot <- downloadHandler(
-    filename = function() paste0("distribution-", input$dist, "-", main_fun(), ".png"),
+    filename = function() paste0("distribution-", input$dist, "-", input$view, ".png"),
     content = function(file) {
-      ggsave(file, main_plot(), width = 9, height = 6, dpi = 150, bg = "white")
+      save_uni_plots(file, main_plot(), if (input$view == "both") cdf_plot())
     }
   )
 
@@ -494,7 +554,7 @@ server <- function(input, output, session) {
     par <- lapply(spec$params, function(prm) input[[bv_input_id(input$bv_dist, prm$id)]])
     names(par) <- vapply(spec$params, `[[`, character(1), "id")
     req(all(!vapply(par, is.null, logical(1))))
-    par
+    lapply(par, as.numeric)
   })
 
   bv_live <- reactive({
@@ -506,7 +566,7 @@ server <- function(input, output, session) {
   observeEvent(input$bv_pin, {
     cur <- bv_pins()
     lv <- bv_live()
-    if (lv$label %in% vapply(cur, `[[`, character(1), "label")) {
+    if (length(matching_pin(cur, lv))) {
       showNotification("This surface is already pinned.", type = "message", duration = 3)
       return()
     }
@@ -525,14 +585,7 @@ server <- function(input, output, session) {
   })
   output$bv_pin_list <- renderUI(pin_list_ui(bv_pins(), "bv_remove_pin", "No pinned surfaces yet."))
 
-  # Pinned surfaces first, then the live one; colours follow that order.
-  bv_surfaces <- reactive({
-    cs <- bv_pins()
-    lv <- bv_live()
-    if (!(lv$label %in% vapply(cs, `[[`, character(1), "label"))) cs <- c(cs, list(lv))
-    for (i in seq_along(cs)) cs[[i]]$colour <- palette_curves[(i - 1) %% length(palette_curves) + 1]
-    cs
-  })
+  bv_surfaces <- reactive(comparison_items(bv_pins(), bv_live()))
 
   bv_ranges <- reactive({
     if (input$bv_axes == "fixed") {

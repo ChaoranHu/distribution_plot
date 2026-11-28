@@ -66,7 +66,11 @@ curve_values <- function(cv, fun, xlim, n_grid = 801) {
   disc <- spec$type == "discrete"
 
   if (fun == "quantile") {
-    u <- if (disc) seq(0.0005, 0.9995, length.out = 2000) else seq(0.001, 0.999, length.out = n_grid)
+    pad <- if (disc) 0.0005 else 0.001
+    umin <- if (xlim[1] == 0) pad * diff(xlim) else xlim[1]
+    umax <- if (xlim[2] == 1) 1 - pad * diff(xlim) else xlim[2]
+    u <- seq(umin, umax, length.out = if (disc) 2000 else n_grid)
+    u <- u[u > 0 & u < 1]
     return(data.frame(x = u, y = spec$q(u, cv$par)))
   }
 
@@ -120,10 +124,16 @@ robust_ymax <- function(y) {
 #   ylim    NULL for automatic, or c(lo, hi)
 #   shade   NULL or c(a, b): shade P(a <= X <= b) for the live curve
 #   sample  NULL or numeric vector drawn from the live curve
-make_uni_plot <- function(curves, fun, xlim, ylim = NULL, shade = NULL, sample = NULL) {
+#   fixed_x suppresses extra axis padding so fixed or frozen limits are exact
+make_uni_plot <- function(curves, fun, xlim, ylim = NULL, shade = NULL, sample = NULL,
+                          fixed_x = FALSE) {
+  keys <- as.character(seq_along(curves))
   labels <- vapply(curves, `[[`, character(1), "label")
-  colours <- stats::setNames(vapply(curves, `[[`, character(1), "colour"), labels)
-  widths <- stats::setNames(ifelse(vapply(curves, `[[`, logical(1), "live"), 1.5, 1), labels)
+  colours <- stats::setNames(vapply(curves, `[[`, character(1), "colour"), keys)
+  is_live <- vapply(curves, `[[`, logical(1), "live")
+  widths <- stats::setNames(ifelse(is_live, 1.5, 1), keys)
+  live_index <- which(is_live)
+  live <- if (length(live_index)) curves[[live_index[1]]]
 
   n_disc <- sum(vapply(curves, function(cv) distributions[[cv$dist]]$type == "discrete", logical(1)))
   disc_i <- 0
@@ -131,12 +141,13 @@ make_uni_plot <- function(curves, fun, xlim, ylim = NULL, shade = NULL, sample =
   auto_ymax <- 0
   reduced <- FALSE
 
-  for (cv in curves) {
+  for (i in seq_along(curves)) {
+    cv <- curves[[i]]
     v <- curve_values(cv, fun, xlim)
     if (!nrow(v)) next
     curve_reduced <- isTRUE(attr(v, "reduced"))
     reduced <- reduced || curve_reduced
-    v$curve <- cv$label
+    v$curve <- keys[i]
     disc <- distributions[[cv$dist]]$type == "discrete"
     if (!disc || (curve_reduced && fun %in% c("cdf", "surv"))) {
       cont_df[[length(cont_df) + 1]] <- v
@@ -159,57 +170,60 @@ make_uni_plot <- function(curves, fun, xlim, ylim = NULL, shade = NULL, sample =
   g <- ggplot()
 
   # Random sample overlay (density view only)
-  live <- Filter(function(cv) cv$live, curves)
-  if (!is.null(sample) && fun == "pdf" && length(live)) {
-    live <- live[[1]]
-    sdf <- data.frame(x = sample)
+  if (length(sample) && fun == "pdf" && !is.null(live)) {
     if (distributions[[live$dist]]$type == "discrete") {
       tab <- as.data.frame(table(sample) / length(sample), stringsAsFactors = FALSE)
       names(tab) <- c("x", "y")
       tab$x <- as.numeric(tab$x)
-      g <- g + geom_col(data = tab, aes(x, y), fill = live$colour, alpha = 0.2, width = 0.7)
+      width <- 0.7
+      tab <- tab[tab$x + width / 2 >= xlim[1] & tab$x - width / 2 <= xlim[2], , drop = FALSE]
+      auto_ymax <- max(auto_ymax, tab$y)
+      g <- g + geom_col(data = tab, aes(x, y), fill = live$colour, alpha = 0.2, width = width)
     } else {
-      sdf <- sdf[sdf$x >= xlim[1] & sdf$x <= xlim[2], , drop = FALSE]
-      g <- g + geom_histogram(data = sdf, aes(x, y = after_stat(count / length(sample) / width)),
-                              bins = 40, fill = live$colour, alpha = 0.2, colour = "white",
-                              linewidth = 0.4,
-                              boundary = xlim[1])
+      visible <- sample[is.finite(sample) & sample >= xlim[1] & sample <= xlim[2]]
+      if (length(visible)) {
+        breaks <- unique(seq(xlim[1], xlim[2], length.out = 41))
+        bins <- graphics::hist(visible, breaks = breaks, plot = FALSE)
+        tab <- data.frame(xmin = head(breaks, -1), xmax = tail(breaks, -1),
+                          density = bins$counts / length(sample) / diff(breaks))
+        auto_ymax <- max(auto_ymax, tab$density)
+        g <- g + geom_rect(data = tab, aes(xmin = xmin, xmax = xmax, ymin = 0, ymax = density),
+                           fill = live$colour, alpha = 0.2, colour = "white", linewidth = 0.4)
+      }
     }
   }
 
   # Probability shading for the live curve
-  if (!is.null(shade) && length(live)) {
-    lv <- live[[1]]
-    spec <- distributions[[lv$dist]]
+  if (!is.null(shade) && !is.null(live)) {
+    spec <- distributions[[live$dist]]
     a <- max(shade[1], xlim[1]); b <- min(shade[2], xlim[2])
     if (fun == "pdf" && a <= b) {
       if (spec$type == "continuous") {
         if (a < b) {
           xs <- seq(a, b, length.out = 400)
-          ys <- spec$d(xs, lv$par); ys[!is.finite(ys)] <- NA
+          ys <- spec$d(xs, live$par); ys[!is.finite(ys)] <- NA
           g <- g + geom_area(data = data.frame(x = xs, y = ys), aes(x, y),
-                             fill = lv$colour, alpha = 0.25)
+                             fill = live$colour, alpha = 0.25)
         }
       } else {
-        grid <- discrete_plot_grid(spec, lv$par, c(a, b))
+        grid <- discrete_plot_grid(spec, live$par, c(a, b))
         xs <- grid$x
         reduced <- reduced || grid$reduced
         if (length(xs)) {
-          g <- g + geom_col(data = data.frame(x = xs, y = spec$d(xs, lv$par)), aes(x, y),
-                            fill = lv$colour, alpha = 0.25, width = 0.8)
+          g <- g + geom_col(data = data.frame(x = xs, y = spec$d(xs, live$par)), aes(x, y),
+                            fill = live$colour, alpha = 0.25, width = 0.8)
         }
       }
     }
     if (fun %in% c("cdf", "surv")) {
-      g <- g + geom_vline(xintercept = shade, linetype = "dashed", colour = lv$colour, alpha = 0.6)
+      g <- g + geom_vline(xintercept = shade, linetype = "dashed", colour = live$colour, alpha = 0.6)
     }
   }
 
   # Soft fill under the live density so it reads as the curve in focus.
-  live_cont <- Filter(function(cv) cv$live && distributions[[cv$dist]]$type == "continuous", curves)
-  if (fun == "pdf" && length(live_cont) && !is.null(cont_df) && is.null(sample) && is.null(shade)) {
-    lf <- cont_df[cont_df$curve == live_cont[[1]]$label & !is.na(cont_df$y), ]
-    if (nrow(lf)) g <- g + geom_area(data = lf, aes(x, y), fill = live_cont[[1]]$colour, alpha = 0.10)
+  if (fun == "pdf" && !is.null(live) && !is.null(cont_df) && is.null(sample) && is.null(shade)) {
+    lf <- cont_df[cont_df$curve == keys[live_index[1]] & !is.na(cont_df$y), ]
+    if (nrow(lf)) g <- g + geom_area(data = lf, aes(x, y), fill = live$colour, alpha = 0.10)
   }
 
   if (!is.null(cont_df)) {
@@ -233,18 +247,18 @@ make_uni_plot <- function(curves, fun, xlim, ylim = NULL, shade = NULL, sample =
     }
   }
 
-  if (is.null(ylim)) {
+  expand_y <- is.null(ylim)
+  if (expand_y) {
     ylim <- switch(fun,
       cdf = c(0, 1), surv = c(0, 1),
       quantile = NULL,
       c(0, if (auto_ymax > 0) auto_ymax * 1.05 else 1)
     )
   }
-  if (fun == "quantile") {
-    coord <- coord_cartesian(xlim = c(0, 1), ylim = ylim)
-  } else {
-    coord <- coord_cartesian(xlim = xlim, ylim = ylim, expand = TRUE)
-  }
+  expand_x <- !fixed_x && fun != "quantile"
+  coord <- coord_cartesian(xlim = xlim, ylim = ylim,
+                           expand = c(top = expand_y, right = expand_x,
+                                      bottom = expand_y, left = expand_x))
 
   y_title <- switch(fun,
     pdf = if (n_disc == length(curves)) "P(X = x)" else if (n_disc == 0) "f(x)" else "f(x)  or  P(X = x)",
@@ -252,14 +266,33 @@ make_uni_plot <- function(curves, fun, xlim, ylim = NULL, shade = NULL, sample =
     quantile = "x")
 
   g <- g + coord +
-    scale_colour_manual(values = colours, breaks = labels, name = NULL) +
-    scale_fill_manual(values = colours, breaks = labels, guide = "none") +
-    scale_linewidth_manual(values = widths, breaks = labels, guide = "none") +
+    scale_colour_manual(values = colours, breaks = keys, labels = labels, name = NULL) +
+    scale_fill_manual(values = colours, breaks = keys, guide = "none") +
+    scale_linewidth_manual(values = widths, breaks = keys, guide = "none") +
     labs(x = if (fun == "quantile") "u" else "x", y = y_title, title = fun_labels[[fun]]) +
     theme_explorer()
   if (reduced) {
     g <- g + labs(caption = "Reduced resolution. Narrow the x range to see every integer.")
   }
-  attr(g, "ylim") <- ylim
   g
+}
+
+plot_limits <- function(plot) {
+  panel <- ggplot_build(plot)$layout$panel_params[[1]]
+  list(x = panel$x.range, y = panel$y.range)
+}
+
+save_uni_plots <- function(file, main, cdf = NULL) {
+  if (is.null(cdf)) {
+    ggsave(file, main, device = "png", width = 9, height = 6, dpi = 150, bg = "white")
+    return(invisible(NULL))
+  }
+
+  grDevices::png(file, width = 16, height = 6, units = "in", res = 150, bg = "white")
+  on.exit(grDevices::dev.off())
+  grid::grid.newpage()
+  grid::pushViewport(grid::viewport(layout = grid::grid.layout(1, 2)))
+  print(main, vp = grid::viewport(layout.pos.col = 1), newpage = FALSE)
+  print(cdf, vp = grid::viewport(layout.pos.col = 2), newpage = FALSE)
+  invisible(NULL)
 }
