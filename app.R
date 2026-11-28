@@ -85,7 +85,8 @@ pin_list_ui <- function(items, remove_input, empty_text) {
       class = "pin-row",
       tags$span(class = "swatch", style = paste0("background:", palette_curves[i])),
       tags$span(class = "pin-label", items[[i]]$label),
-      tags$button(class = "btn btn-sm btn-link pin-remove", title = "Remove",
+      tags$button(type = "button", class = "btn btn-sm btn-link pin-remove",
+                  `aria-label` = paste("Remove", items[[i]]$label), title = "Remove",
                   onclick = sprintf("Shiny.setInputValue('%s', %d, {priority: 'event'})", remove_input, i),
                   icon("xmark"))
     )
@@ -138,7 +139,17 @@ axis_controls <- function(id, label, limits) {
   )
 }
 
+explorer_layout <- function(sidebar, content) {
+  layout <- layout_sidebar(sidebar = sidebar, content, fillable = FALSE)
+  layout <- htmltools::tagAppendAttributes(layout, class = "explorer-layout")
+  toggle <- htmltools::tagQuery(layout)$find(".collapse-toggle")
+  toggle$addAttrs(`aria-label` = "Controls")$
+    append(tags$span(class = "controls-label", "Controls"))$
+    allTags()
+}
+
 uni_sidebar <- sidebar(
+  id = "uni_controls", open = "desktop", `aria-label` = "Univariate controls",
   width = 340,
   accordion(
     multiple = TRUE,
@@ -232,7 +243,7 @@ uni_main <- tagList(
     card_body(class = "pt-2", uiOutput("plot_area"))
   ),
   layout_columns(
-    col_widths = c(7, 5),
+    col_widths = breakpoints(xs = c(12, 12), sm = c(7, 5)),
     card(card_header(icon("table-list"), "Summary of every curve on the plot"),
          card_body(class = "p-2 summary-body", tableOutput("summary_table"))),
     card(card_header(icon("square-root-variable"), "Formula"), card_body(uiOutput("formula")))
@@ -240,6 +251,7 @@ uni_main <- tagList(
 )
 
 bv_sidebar <- sidebar(
+  id = "bv_controls", open = "desktop", `aria-label` = "Bivariate controls",
   width = 340,
   accordion(
     multiple = TRUE,
@@ -298,7 +310,7 @@ bv_main <- tagList(
   card(card_header(icon("table-list"), "Summary of every surface on the plot"),
        card_body(class = "p-2 summary-body", tableOutput("bv_summary_table"))),
   layout_columns(
-    col_widths = c(7, 5),
+    col_widths = breakpoints(xs = c(12, 12), sm = c(7, 5)),
     card(card_header(icon("square-root-variable"), "Formula"), card_body(uiOutput("bv_formula"))),
     card(card_header(icon("calculator"), "Moments of the live surface"), card_body(uiOutput("bv_moments")))
   )
@@ -337,11 +349,10 @@ ui <- page_navbar(
   title = span(class = "brand", logo_svg, span("Distribution", tags$b("Explorer"))),
   window_title = "Distribution Explorer",
   theme = app_theme,
-  bg = "#FFFFFF",
-  inverse = FALSE,
+  navbar_options = navbar_options(bg = "#FFFFFF", theme = "light"),
   header = tagList(withMathJax(), tags$link(rel = "stylesheet", href = "styles.css")),
-  nav_panel("Univariate", icon = icon("wave-square"), layout_sidebar(sidebar = uni_sidebar, uni_main, fillable = FALSE)),
-  nav_panel("Bivariate 3-D", icon = icon("cube"), layout_sidebar(sidebar = bv_sidebar, bv_main, fillable = FALSE)),
+  nav_panel("Univariate", icon = icon("wave-square"), explorer_layout(uni_sidebar, uni_main)),
+  nav_panel("Bivariate 3-D", icon = icon("cube"), explorer_layout(bv_sidebar, bv_main)),
   nav_panel("About", icon = icon("circle-info"), about_panel),
   nav_spacer(),
   nav_item(tags$a(icon("github"), href = "https://github.com/ChaoranHu/distribution_plot",
@@ -461,7 +472,7 @@ server <- function(input, output, session) {
 
   output$plot_area <- renderUI({
     if (input$view == "both") {
-      layout_columns(col_widths = c(6, 6),
+      layout_columns(col_widths = breakpoints(xs = c(12, 12), sm = c(6, 6)),
                      plotOutput("plot_main", height = "470px"),
                      plotOutput("plot_cdf", height = "470px"))
     } else {
