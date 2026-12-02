@@ -1,4 +1,4 @@
-# Deploy the Shiny app to shinyapps.io whenever main changes.
+# Run tests on pull requests and main pushes. Deploy only on manual dispatch from main.
 #
 # Required repository secrets (Settings > Secrets and variables > Actions):
 #   SHINYAPPS_TOKEN   token from shinyapps.io > Account > Tokens
@@ -23,7 +23,7 @@ jobs:
           use-public-rspm: true
 
       - name: Install test dependencies
-        run: install.packages(c("shiny", "bslib", "ggplot2", "plotly", "mvtnorm", "testthat"))
+        run: install.packages(c("shiny", "bslib", "ggplot2", "plotly", "mvtnorm", "testthat", "png"))
         shell: Rscript {0}
 
       - name: Run regression tests
@@ -31,7 +31,7 @@ jobs:
         shell: Rscript {0}
 
   deploy:
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: checks
     runs-on: ubuntu-latest
     concurrency:
@@ -57,11 +57,10 @@ jobs:
           SHINYAPPS_TOKEN: ${{ secrets.SHINYAPPS_TOKEN }}
           SHINYAPPS_SECRET: ${{ secrets.SHINYAPPS_SECRET }}
         run: |
-          # Fail early with a clear message if a secret is missing or looks wrong
+          # Fail early with a clear message if a secret is missing
           token  <- trimws(Sys.getenv("SHINYAPPS_TOKEN"))
           secret <- trimws(Sys.getenv("SHINYAPPS_SECRET"))
           if (!nzchar(token) || !nzchar(secret)) stop("SHINYAPPS_TOKEN or SHINYAPPS_SECRET is not set")
-          message("token length: ", nchar(token), ", secret length: ", nchar(secret), " (secret is normally 40)")
           rsconnect::setAccountInfo(
             name   = Sys.getenv("SHINYAPPS_ACCOUNT"),
             token  = token,
