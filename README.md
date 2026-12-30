@@ -134,4 +134,4 @@ regression tests. The controls, plots and formula panel use these registries.
 ## License
 
 This app is licensed under the
-[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE).
+[MIT + No Capture License (MITNC-1.1)](LICENSE).
