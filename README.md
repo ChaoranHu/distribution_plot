@@ -130,3 +130,8 @@ documentation or tests have changed.
 
 To add a distribution, add an entry to the relevant registry and extend the
 regression tests. The controls, plots and formula panel use these registries.
+
+## License
+
+This app is licensed under the
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE).
